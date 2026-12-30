@@ -1,16 +1,19 @@
-name: Deploy Vehicle Dashboard to GitHub Pages
+name: Update and deploy Vehicle Dashboard
 
 on:
+  schedule:
+    - cron: "17 6 * * *" # daily, 06:17 UTC (07:17 in British Summer Time)
   push:
     branches:
       - main
     paths:
       - "index.html"
+      - "scripts/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -27,6 +30,27 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Get the latest tax and MOT dates from DVLA
+        id: update
+        continue-on-error: true
+        env:
+          DVLA_API_KEY: ${{ secrets.DVLA_API_KEY }}
+        run: python3 scripts/update_dashboard.py
+
+      # The daily status.json commit also stops GitHub switching the schedule
+      # off, which it does to public repositories after 60 days without activity.
+      - name: Save changes to the repository
+        run: |
+          git add index.html
+          if [ -f status.json ]; then git add status.json; fi
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Daily DVLA check"
+          git push origin HEAD:main
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -34,8 +58,14 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "."
+          path: "_site"
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Report failed lookups
+        if: steps.update.outcome == 'failure'
+        run: |
+          echo "::error::At least one DVLA lookup failed. See the update step above."
+          exit 1
